@@ -95,6 +95,11 @@ private:
     // public TraceForNearbyBase(), and clear transient keeper state.
     void RestoreVanillaRespawnBehavior();
 
+    // Respawn-wait census (defined in HostileScalingRespawnCensus.cpp): prints the
+    // per-sweep (recorded vanilla days, applied days) -> spawner count table when it
+    // differs from the last printed one, bounded per session. Log only.
+    void LogRespawnWaitCensus(const TMap<FIntPoint, int32>& Census);
+
     FTimerHandle RefreshTimerHandle;
 
     // Vanilla values per spawner (keyed by actor path name), persisted in the
@@ -151,4 +156,13 @@ private:
 
     int32 LastLoggedTier = -1;
     int32 LastLoggedRespawnState = -1;
+
+    // v1.2.0 diagnostics state (transient, reset in BeginPlay): last printed
+    // respawn-wait census and its count-only print budget, and the last logged
+    // raw Respawn* config inputs.
+    TMap<FIntPoint, int32> LastPrintedRespawnCensus;
+    int32 RespawnCensusCappedPrints = 0;
+    bool bRespawnCensusCapNoticeLogged = false;
+    FVector LastLoggedRespawnInputs = FVector::ZeroVector;
+    bool bLoggedRespawnInputs = false;
 };

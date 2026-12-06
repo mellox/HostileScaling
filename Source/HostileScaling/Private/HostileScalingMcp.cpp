@@ -3,6 +3,7 @@
 #include "HostileScalingGlobals.h"
 #include "HostileScalingConfig.h"
 #include "HostileScalingBuildMarker.h"
+#include "HostileScalingMcpArgs.h"   // ParseFlatArgs (moved there in v1.2.0)
 
 #include "EngineUtils.h"
 #include "Engine/Engine.h"
@@ -98,75 +99,6 @@ namespace
         return CDO->IsPassiveCreature() ? 1 : 0;
     }
 
-    // Strict parser for a FLAT JSON object whose values are strings or integers.
-    // Returns false with OutError on anything else.
-    bool ParseFlatArgs(const FString& In, TMap<FString, FString>& OutStr, TMap<FString, int32>& OutInt, FString& OutError)
-    {
-        int32 i = 0;
-        const int32 N = In.Len();
-        auto SkipWs = [&]() { while (i < N && FChar::IsWhitespace(In[i])) { ++i; } };
-        auto ReadString = [&](FString& Out) -> bool
-        {
-            if (i >= N || In[i] != TEXT('"')) { return false; }
-            ++i;
-            while (i < N && In[i] != TEXT('"'))
-            {
-                if (In[i] == TEXT('\\'))
-                {
-                    if (i + 1 >= N || In[i + 1] == TEXT('u')) { return false; }
-                    ++i;
-                }
-                Out.AppendChar(In[i]);
-                ++i;
-            }
-            if (i >= N) { return false; }
-            ++i;
-            return true;
-        };
-
-        SkipWs();
-        if (i >= N || In[i] != TEXT('{')) { OutError = TEXT("args is not a JSON object"); return false; }
-        ++i;
-        SkipWs();
-        if (i < N && In[i] == TEXT('}')) { ++i; }
-        else
-        {
-            while (true)
-            {
-                FString Key;
-                SkipWs();
-                if (!ReadString(Key)) { OutError = TEXT("expected a quoted key"); return false; }
-                SkipWs();
-                if (i >= N || In[i] != TEXT(':')) { OutError = TEXT("expected a colon after a key"); return false; }
-                ++i;
-                SkipWs();
-                if (i < N && In[i] == TEXT('"'))
-                {
-                    FString Value;
-                    if (!ReadString(Value)) { OutError = TEXT("unterminated or unsupported string value"); return false; }
-                    OutStr.Add(Key, Value);
-                }
-                else
-                {
-                    const int32 Start = i;
-                    if (i < N && In[i] == TEXT('-')) { ++i; }
-                    while (i < N && FChar::IsDigit(In[i])) { ++i; }
-                    const int32 Digits = i - Start - ((Start < N && In[Start] == TEXT('-')) ? 1 : 0);
-                    if (Digits < 1 || Digits > 9) { OutError = TEXT("values must be strings or integers of at most 9 digits"); return false; }
-                    OutInt.Add(Key, FCString::Atoi(*In.Mid(Start, i - Start)));
-                }
-                SkipWs();
-                if (i < N && In[i] == TEXT(',')) { ++i; continue; }
-                if (i < N && In[i] == TEXT('}')) { ++i; break; }
-                OutError = TEXT("expected a comma or closing brace");
-                return false;
-            }
-        }
-        SkipWs();
-        if (i != N) { OutError = TEXT("trailing characters after the object"); return false; }
-        return true;
-    }
-
     // Shared envelope head: contract, mod, marker. Caller appends and closes.
     FString McpHead()
     {
@@ -185,7 +117,7 @@ FString AHostileScalingSubsystem::McpDescribe() const
 {
     // Static manifest: no world, config or actor access, so it is safe before
     // BeginPlay and in the menu. Every key is re-read by RefreshScaling on the
-    // 10 s timer (HostileScalingSubsystem.cpp:17,81-83,202); classifications and
+    // 10 s timer (HostileScalingSubsystem.cpp:17,86-88,162 as of v1.2.0); classifications and
     // proving lines are in _team/test-logs/2026-11-09-hostilescaling-mcp1-handoff.md.
     // SaveEffect per contract R2.1 (none | gameplay | structural); grades and proving lines in
     // _team/test-logs/2026-11-10-hostilescaling-mcp2-handoff.md. Unsure means structural.
@@ -199,9 +131,12 @@ FString AHostileScalingSubsystem::McpDescribe() const
         {TEXT("DamagePerTier"), true, TEXT("structural"), TEXT("Damage multiplier input, per unlocked milestone tier. Same effect as DamageBase.")},
         {TEXT("DamageMax"), true, TEXT("structural"), TEXT("Damage multiplier cap. Same effect as DamageBase.")},
         {TEXT("ScaleDamageToBuildings"), true, TEXT("structural"), TEXT("Extends the damage hooks to non-player targets, so scaled creature damage also reaches building and vehicle health.")},
-        {TEXT("SpawnBase"), true, TEXT("structural"), TEXT("Spawn multiplier input. Sets hostile respawn days (not SaveGame) and, while IncreaseSpawnCounts is on, grows or trims spawner slot arrays (SaveGame).")},
-        {TEXT("SpawnPerTier"), true, TEXT("structural"), TEXT("Spawn multiplier input, per unlocked milestone tier. Same writes as SpawnBase.")},
-        {TEXT("SpawnMax"), true, TEXT("structural"), TEXT("Spawn multiplier cap. Same writes as SpawnBase.")},
+        {TEXT("SpawnBase"), true, TEXT("structural"), TEXT("Pack-size multiplier input (since v1.2.0 pack size only; respawn days moved to the Respawn keys). While IncreaseSpawnCounts is on, grows or trims hostile spawner slot arrays (SaveGame); no effect while it is off.")},
+        {TEXT("SpawnPerTier"), true, TEXT("structural"), TEXT("Pack-size multiplier input, per unlocked milestone tier. Same writes as SpawnBase.")},
+        {TEXT("SpawnMax"), true, TEXT("structural"), TEXT("Pack-size multiplier cap. Same writes as SpawnBase.")},
+        {TEXT("RespawnBase"), true, TEXT("structural"), TEXT("Respawn multiplier input (new in v1.2.0). Sets hostile respawn days (not SaveGame) to recorded vanilla days divided by the multiplier, rounded; -1 passes through. While KeepCreaturesRespawning is on, the keeper re-arms killed slots (SaveGame) on that cadence.")},
+        {TEXT("RespawnPerTier"), true, TEXT("structural"), TEXT("Respawn multiplier input, per unlocked milestone tier. Same writes as RespawnBase.")},
+        {TEXT("RespawnMax"), true, TEXT("structural"), TEXT("Respawn multiplier cap. Same writes as RespawnBase.")},
         {TEXT("IncreaseSpawnCounts"), true, TEXT("structural"), TEXT("Gates growth and trim of HOSTILE spawner slot arrays (SaveGame). Off leaves grown hostile arrays at their current size; passive arrays are trimmed toward their recorded size regardless.")},
         {TEXT("KeepCreaturesRespawning"), true, TEXT("structural"), TEXT("Pins the near-base flag and re-arms killed slots (both SaveGame); widens the spawn radius of spawners starved for 3 consecutive sweeps, up to x3. Off restores radii and re-traces near-base on loaded spawners.")},
         {TEXT("VerboseRespawnLogging"), false, TEXT("none"), TEXT("Log output only. Forced quiet while Enabled is off.")},
@@ -371,7 +306,9 @@ FString AHostileScalingSubsystem::McpSnapshot(const FString& ArgsJson)
         {
         Out += TEXT(",\"computedMultipliers\":{\"health\":") + JNum(ComputeMultiplier(C.HealthBase, C.HealthPerTier, C.HealthMax, Tier))
             + TEXT(",\"damage\":") + JNum(ComputeMultiplier(C.DamageBase, C.DamagePerTier, C.DamageMax, Tier))
-            + TEXT(",\"spawn\":") + JNum(ComputeMultiplier(C.SpawnBase, C.SpawnPerTier, C.SpawnMax, Tier)) + TEXT("}");
+            + TEXT(",\"spawn\":") + JNum(ComputeMultiplier(C.SpawnBase, C.SpawnPerTier, C.SpawnMax, Tier))
+            + TEXT(",\"pack\":") + JNum(ComputeMultiplier(C.SpawnBase, C.SpawnPerTier, C.SpawnMax, Tier))
+            + TEXT(",\"respawn\":") + JNum(ComputeMultiplier(C.RespawnBase, C.RespawnPerTier, C.RespawnMax, Tier)) + TEXT("}");
         }
         else
         {
@@ -388,6 +325,8 @@ FString AHostileScalingSubsystem::McpSnapshot(const FString& ArgsJson)
             JBool(C.Enabled), *JNum(C.HealthBase), *JNum(C.HealthPerTier), *JNum(C.HealthMax));
         Out += FString::Printf(TEXT(",\"DamageBase\":%s,\"DamagePerTier\":%s,\"DamageMax\":%s,\"SpawnBase\":%s,\"SpawnPerTier\":%s,\"SpawnMax\":%s"),
             *JNum(C.DamageBase), *JNum(C.DamagePerTier), *JNum(C.DamageMax), *JNum(C.SpawnBase), *JNum(C.SpawnPerTier), *JNum(C.SpawnMax));
+        Out += FString::Printf(TEXT(",\"RespawnBase\":%s,\"RespawnPerTier\":%s,\"RespawnMax\":%s"),
+            *JNum(C.RespawnBase), *JNum(C.RespawnPerTier), *JNum(C.RespawnMax));
         Out += FString::Printf(TEXT(",\"ScaleDamageToBuildings\":%s,\"IncreaseSpawnCounts\":%s,\"KeepCreaturesRespawning\":%s,\"VerboseRespawnLogging\":%s}"),
             JBool(C.ScaleDamageToBuildings), JBool(C.IncreaseSpawnCounts), JBool(C.KeepCreaturesRespawning), JBool(C.VerboseRespawnLogging));
         }

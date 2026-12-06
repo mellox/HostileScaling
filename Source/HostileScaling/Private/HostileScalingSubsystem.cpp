@@ -71,6 +71,11 @@ void AHostileScalingSubsystem::BeginPlay()
     CensusHighWaterNullClass = 0;
     LastLoggedTier = -1;
     LastLoggedRespawnState = -1;
+    LastPrintedRespawnCensus.Empty();
+    RespawnCensusCappedPrints = 0;
+    bRespawnCensusCapNoticeLogged = false;
+    LastLoggedRespawnInputs = FVector::ZeroVector;
+    bLoggedRespawnInputs = false;
 
     // All scaling is server-authoritative; clients receive results via replication.
     if (!HasAuthority())
@@ -88,52 +93,7 @@ float AHostileScalingSubsystem::ComputeMultiplier(float Base, float PerTier, flo
     return FMath::Clamp(Base + PerTier * static_cast<float>(Tier), 0.1f, FMath::Max(0.1f, Max));
 }
 
-void AHostileScalingSubsystem::ApplyCreatureHealthScale(AFGCreature* Creature)
-{
-    if (!IsValid(Creature) || Creature->IsPassiveCreature() || Creature->IsTamed())
-    {
-        return;
-    }
-
-    UFGHealthComponent* Health = Creature->GetHealthComponent();
-    if (!Health)
-    {
-        return;
-    }
-
-    // Vanilla health comes from the class default object, NOT the instance:
-    // instance health is savegame-persisted, so deriving from it would
-    // compound the multiplier across sessions.
-    const AFGCreature* DefaultCreature = Creature->GetClass()->GetDefaultObject<AFGCreature>();
-    const UFGHealthComponent* DefaultHealth = DefaultCreature ? DefaultCreature->GetHealthComponent() : nullptr;
-    if (!DefaultHealth)
-    {
-        return;
-    }
-
-    // Direct member access granted via AccessTransformers.ini (Friend).
-    const float VanillaMax = DefaultHealth->mMaxHealth;
-    const float NewMax = VanillaMax * FMath::Max(0.1f, HostileScaling::GCreatureHealthMultiplier);
-    const float OldMax = Health->mMaxHealth;
-    if (VanillaMax <= KINDA_SMALL_NUMBER || FMath::IsNearlyEqual(NewMax, OldMax))
-    {
-        return;
-    }
-
-    const float HealthFraction = OldMax > KINDA_SMALL_NUMBER
-        ? FMath::Clamp(Health->mCurrentHealth / OldMax, 0.0f, 1.0f)
-        : 1.0f;
-    Health->mMaxHealth = NewMax;
-    Health->mCurrentHealth = NewMax * HealthFraction;
-
-    static bool bLoggedFirstScale = false;
-    if (!bLoggedFirstScale)
-    {
-        UE_LOG(LogHostileScaling, Display, TEXT("Health scaling active: %s %.0f -> %.0f max health"),
-            *GetNameSafe(Creature), VanillaMax, NewMax);
-        bLoggedFirstScale = true;
-    }
-}
+// ApplyCreatureHealthScale() is defined in HostileScalingCreatureHealth.cpp (moved in v1.2.0).
 
 bool AHostileScalingSubsystem::PinNearBaseFalse(AFGCreatureSpawner* Spawner)
 {
@@ -240,7 +200,9 @@ void AHostileScalingSubsystem::RefreshScaling()
     const int32 Tier = GetHighestUnlockedTier();
     const float HealthMult = ComputeMultiplier(Config.HealthBase, Config.HealthPerTier, Config.HealthMax, Tier);
     const float DamageMult = ComputeMultiplier(Config.DamageBase, Config.DamagePerTier, Config.DamageMax, Tier);
-    const float SpawnMult = ComputeMultiplier(Config.SpawnBase, Config.SpawnPerTier, Config.SpawnMax, Tier);
+    // v1.2.0 split: Spawn* keys drive pack size only, Respawn* keys the respawn wait only.
+    const float PackMult = ComputeMultiplier(Config.SpawnBase, Config.SpawnPerTier, Config.SpawnMax, Tier);
+    const float RespawnMult = ComputeMultiplier(Config.RespawnBase, Config.RespawnPerTier, Config.RespawnMax, Tier);
 
     // Publish state for the damage hooks and the creature BeginPlay hook.
     HostileScaling::GCreatureDamageMultiplier = DamageMult;
@@ -250,9 +212,21 @@ void AHostileScalingSubsystem::RefreshScaling()
     if (Tier != LastLoggedTier)
     {
         UE_LOG(LogHostileScaling, Display,
-            TEXT("Tier %d unlocked. Multipliers — health: %.2f, damage: %.2f, spawns: %.2f"),
-            Tier, HealthMult, DamageMult, SpawnMult);
+            TEXT("Tier %d unlocked. Multipliers — health: %.2f, damage: %.2f, pack size: %.2f, respawn: %.2f"),
+            Tier, HealthMult, DamageMult, PackMult, RespawnMult);
         LastLoggedTier = Tier;
+    }
+    // Raw Respawn* inputs as FillConfigurationStruct returned them (runtime proof
+    // the new struct fields are reflected: unreflected fields stay at the struct
+    // defaults 1.00/0.10/4.00). Prints on world load and whenever an input changes.
+    const FVector RespawnInputsNow(Config.RespawnBase, Config.RespawnPerTier, Config.RespawnMax);
+    if (!bLoggedRespawnInputs || !RespawnInputsNow.Equals(LastLoggedRespawnInputs, 0.0001))
+    {
+        UE_LOG(LogHostileScaling, Display,
+            TEXT("Respawn multiplier inputs read from config: RespawnBase %.2f, RespawnPerTier %.2f, RespawnMax %.2f (tier %d, respawn multiplier %.2f)"),
+            Config.RespawnBase, Config.RespawnPerTier, Config.RespawnMax, Tier, RespawnMult);
+        LastLoggedRespawnInputs = RespawnInputsNow;
+        bLoggedRespawnInputs = true;
     }
 
     // ---- Health scaling: reconcile all live hostile creatures. ----------
@@ -282,11 +256,15 @@ void AHostileScalingSubsystem::RefreshScaling()
     int32 PassiveSlotsTrimmed = 0, PassiveSpawnersTrimmed = 0, PassiveReTraced = 0;
 
     // Hostile shrink census (this sweep), symmetric to the passive one. Without
-    // it, convergence back toward the recorded vanilla count after the spawn
+    // it, convergence back toward the recorded vanilla count after the pack-size
     // multiplier is lowered is invisible in the log. Note the shrink loop it
     // counts lives inside the IncreaseSpawnCounts block, so these stay 0 while
     // that toggle is off — that is the code path, not an absence of residue.
     int32 HostileSlotsTrimmed = 0, HostileSpawnersTrimmed = 0;
+
+    // Respawn-wait census (this sweep): hostile spawners counted per
+    // (recorded vanilla days, applied days) pair, as read back from the live field.
+    TMap<FIntPoint, int32> SweepRespawnCensus;
 
     // ---- Spawner scaling: recompute from stored vanilla values. ---------
     // Applied idempotently every refresh: the game can regenerate spawn data
@@ -336,7 +314,7 @@ void AHostileScalingSubsystem::RefreshScaling()
         ++HostileSpawners;
 
         // Respawn frequency: divide the vanilla respawn time (in in-game
-        // days, integer) by the multiplier. 2x multiplier = respawns roughly
+        // days, integer) by the RESPAWN multiplier. 2x multiplier = respawns roughly
         // twice as fast. Direct member access granted via AccessTransformers.ini.
         // Vanilla -1 is a semantic sentinel (never respawn), not a quantity:
         // it passes through unscaled per the scale-from-vanilla contract.
@@ -347,10 +325,11 @@ void AHostileScalingSubsystem::RefreshScaling()
             : OriginalRespawnDays.Add(Key, Spawner->mRespawnTimeIndays);
         Spawner->mRespawnTimeIndays = VanillaDays < 0
             ? VanillaDays
-            : FMath::Max(0, FMath::RoundToInt(static_cast<float>(VanillaDays) / SpawnMult));
+            : FMath::Max(0, FMath::RoundToInt(static_cast<float>(VanillaDays) / RespawnMult));
+        ++SweepRespawnCensus.FindOrAdd(FIntPoint(VanillaDays, Spawner->mRespawnTimeIndays));
 
         // Spawn counts: grow the spawn data array toward
-        // round(vanillaCount * multiplier). Extra entries reuse existing
+        // round(vanillaCount * PACK multiplier). Extra entries reuse existing
         // spawn locations, so packs get denser. Shrinking only removes
         // entries that are not backed by a live creature.
         if (Config.IncreaseSpawnCounts)
@@ -362,7 +341,7 @@ void AHostileScalingSubsystem::RefreshScaling()
 
             if (VanillaCount > 0 && CurrentCount > 0)
             {
-                const int32 TargetCount = FMath::Max(1, FMath::RoundToInt(VanillaCount * SpawnMult));
+                const int32 TargetCount = FMath::Max(1, FMath::RoundToInt(VanillaCount * PackMult));
 
                 while (Spawner->mSpawnData.Num() < TargetCount)
                 {
@@ -467,6 +446,8 @@ void AHostileScalingSubsystem::RefreshScaling()
             TEXT("[SpawnScale] Hostile trim this sweep: trimmed %d slot(s) across %d spawner(s)"),
             HostileSlotsTrimmed, HostileSpawnersTrimmed);
     }
+
+    LogRespawnWaitCensus(SweepRespawnCensus);
 
     // ---- Respawn keeper sweep diagnostics. -------------------------------
     if (bRespawnKeeperActive)

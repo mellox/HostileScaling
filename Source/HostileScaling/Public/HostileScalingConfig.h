@@ -32,12 +32,23 @@ struct HOSTILESCALING_API FHostileScalingConfigStruct
     UPROPERTY(BlueprintReadWrite)
     float DamageMax{5.0f};
 
+    // Pack-size multiplier inputs (v1.2.0: pack size ONLY; until v1.1.2 these
+    // also drove the respawn wait). Key names kept so saved .cfg values carry.
     UPROPERTY(BlueprintReadWrite)
     float SpawnBase{1.0f};
     UPROPERTY(BlueprintReadWrite)
     float SpawnPerTier{0.10f};
     UPROPERTY(BlueprintReadWrite)
     float SpawnMax{4.0f};
+
+    // Respawn-wait multiplier inputs (new in v1.2.0). An existing .cfg without
+    // these keys leaves them at these defaults (same values as Spawn*).
+    UPROPERTY(BlueprintReadWrite)
+    float RespawnBase{1.0f};
+    UPROPERTY(BlueprintReadWrite)
+    float RespawnPerTier{0.10f};
+    UPROPERTY(BlueprintReadWrite)
+    float RespawnMax{4.0f};
 
     UPROPERTY(BlueprintReadWrite)
     bool ScaleDamageToBuildings{false};
