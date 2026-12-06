@@ -41,8 +41,11 @@ struct HOSTILESCALING_API FHostileScalingConfigStruct
     UPROPERTY(BlueprintReadWrite)
     float SpawnMax{4.0f};
 
-    // Respawn-wait multiplier inputs (new in v1.2.0). An existing .cfg without
-    // these keys leaves them at these defaults (same values as Spawn*).
+    // Respawn-wait multiplier inputs (new in v1.2.0). When a settings file that
+    // exists on disk and parses as a JSON object lacks one of these keys, the
+    // root instance module copies the loaded value of its Spawn* twin into it
+    // at startup and flushes the file (HostileScalingConfigCarryOver.cpp); with
+    // no file they take these defaults.
     UPROPERTY(BlueprintReadWrite)
     float RespawnBase{1.0f};
     UPROPERTY(BlueprintReadWrite)

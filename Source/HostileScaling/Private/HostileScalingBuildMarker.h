@@ -4,4 +4,4 @@
 // inside TEXT() by adjacent-literal concatenation, so the startup line in
 // HostileScaling.cpp stays ONE string literal in the DLL, and McpDescribe /
 // McpSnapshot report the identical text.
-#define HOSTILESCALING_BUILD_MARKER "v1.2.0-dev1 2026-12-05"
+#define HOSTILESCALING_BUILD_MARKER "v1.2.0-dev2 2026-12-06"
