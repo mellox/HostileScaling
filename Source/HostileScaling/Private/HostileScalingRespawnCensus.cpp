@@ -115,7 +115,7 @@ void AHostileScalingSubsystem::LogRespawnWaitCensus(const TMap<FIntPoint, int32>
     // Legend is prose: each entry is recorded vanilla days, an arrow, the days
     // applied this sweep, then x and the number of spawners; -1 is never-respawn.
     UE_LOG(LogHostileScaling, Display,
-        TEXT("[SpawnScale] Respawn wait census (loaded hostile spawners this sweep: %d in %d pair(s); each entry is recorded vanilla days, arrow, applied days, then x and the spawner count; -1 means never-respawn; %s): %s"),
+        TEXT("[SpawnScale] Respawn wait census (loaded hostile spawners this sweep: %d in %d pair(s); each entry is recorded vanilla days, arrow, applied days, then x and the spawner count; -1 means never-respawn; hands-off spawners are not counted; %s): %s"),
         Total, Pairs.Num(), bAppliedChanged ? TEXT("applied days changed") : (bPairSetChanged ? TEXT("pair set changed") : TEXT("counts changed")), *Entries);
 
     LastPrintedRespawnCensus = Census;

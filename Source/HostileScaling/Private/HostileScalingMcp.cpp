@@ -4,6 +4,7 @@
 #include "HostileScalingConfig.h"
 #include "HostileScalingBuildMarker.h"
 #include "HostileScalingMcpArgs.h"   // ParseFlatArgs (moved there in v1.2.0)
+#include "HostileScalingForeignSpawner.h"
 
 #include "EngineUtils.h"
 #include "Engine/Engine.h"
@@ -167,15 +168,16 @@ FString AHostileScalingSubsystem::McpDescribe() const
         {TEXT("creatureClass"), TEXT("Name of the spawner's creature class; null when the spawner has none.")},
         {TEXT("hostile"), TEXT("True when the class default object is not passive, false when it is; null when the class is missing or its default object has not been created.")},
         {TEXT("slots"), TEXT("Entries in the spawner's spawn data array now.")},
-        {TEXT("originalSlots"), TEXT("Slot count the mod recorded, before any scaling, the first time its sweep reached this spawner with IncreaseSpawnCounts on (earlier versions also recorded passive spawners); null when the mod holds no record.")},
+        {TEXT("originalSlots"), TEXT("Slot count the mod recorded, before any scaling, the first time its sweep reached this spawner with IncreaseSpawnCounts on (earlier versions also recorded passive spawners); null when the mod holds no record. Always null on a handsOff row.")},
         {TEXT("waitingSlots"), TEXT("Slots the game flags as waiting for a spawn location now.")},
         {TEXT("respawnDays"), TEXT("The spawner's respawn time in in-game days now; -1 is the game's never-respawn value.")},
-        {TEXT("originalRespawnDays"), TEXT("Respawn days the mod recorded the first time it saw this spawner; null when it holds no record.")},
+        {TEXT("originalRespawnDays"), TEXT("Respawn days the mod recorded the first time it saw this spawner; null when it holds no record. Always null on a handsOff row.")},
         {TEXT("nearBase"), TEXT("The spawner's cached near-base flag now.")},
-        {TEXT("starvationStreak"), TEXT("Consecutive sweeps this session, while the keeper is on, that found a waiting slot on this spawner; resets to 0 on reaching 3 and is removed when no slot waits; null when the mod holds no entry.")},
+        {TEXT("starvationStreak"), TEXT("Consecutive sweeps this session, while the keeper is on, that found a waiting slot on this spawner; resets to 0 on reaching 3 and is removed when no slot waits; null when the mod holds no entry. Always null on a handsOff row.")},
         {TEXT("spawnRadius"), TEXT("The spawner's spawn radius now, in world units.")},
-        {TEXT("originalSpawnRadius"), TEXT("Radius the mod recorded before its first widening of this spawner; null when it never widened it.")},
-        {TEXT("widenedThisSession"), TEXT("True when the mod widened this spawner's radius during this session.")},
+        {TEXT("originalSpawnRadius"), TEXT("Radius the mod recorded before its first widening of this spawner; null when it never widened it. Always null on a handsOff row.")},
+        {TEXT("widenedThisSession"), TEXT("True when the mod widened this spawner's radius during this session; always false on a handsOff row.")},
+        {TEXT("handsOff"), TEXT("True when the spawner's class chain, below the game's creature spawner class, holds a C++ class that is not on the mod's allowance list. The mod makes no writes to such a spawner and does not read its saved records, so originalSlots, originalRespawnDays, starvationStreak and originalSpawnRadius are null and widenedThisSession is false on its row.")},
         {TEXT("location"), TEXT("The spawner actor's location in world units as the game reports it.")},
         {TEXT("distanceCm"), TEXT("Distance from the first player pawn, nearest section only.")},
     };
@@ -191,6 +193,9 @@ FString AHostileScalingSubsystem::McpDescribe() const
     Out += TEXT("\"truncated\":") + JStr(FString::Printf(TEXT("True when this reply stopped before count rows so that the reply stays within %d characters."), McpReplyCapChars));
     Out += TEXT(",\"hasMore\":") + JStr(TEXT("True when loaded spawners exist past offset plus returned, in the order computed for this call."));
     Out += TEXT(",\"nextOffset\":") + JStr(TEXT("The offset to send for the next page: offset plus returned while hasMore is true, otherwise -1. It indexes the order computed at the NEXT call: path-key order of the spawners loaded then (spawners, all), or distance from the player's position then (nearest), so rows can repeat or be skipped if spawners load or unload or the player moves between calls."));
+    // Summary-only fields added after v1 (v1.2.0-dev3).
+    Out += TEXT("},\"summaryFields\":{");
+    Out += TEXT("\"handsOffLoaded\":") + JStr(TEXT("Loaded spawners at call time whose row would report handsOff true; they are still counted in the census buckets."));
     Out += TEXT("}}}");
     return Out;
 }
@@ -204,10 +209,15 @@ FString AHostileScalingSubsystem::McpSpawnerRow(const AFGCreatureSpawner* Spawne
     {
         WaitingSlots += Slot.WaitingForSpawnLocation ? 1 : 0;
     }
-    const int32* OrigCount = OriginalSpawnCounts.Find(Key);
-    const int32* OrigDays = OriginalRespawnDays.Find(Key);
-    const float* OrigRadius = OriginalSpawnRadii.Find(Key);
-    const int32* Streak = StarvationStreaks.Find(Key);
+    // Hands-off rule (v1.2.0-dev3): uncached variant, so this read-only path
+    // writes not even a cache entry. A hands-off spawner's saved and transient
+    // bookkeeping is not read; those fields report null/false for its row.
+    const bool bHandsOff = HostileScaling::ClassifySpawnerOwnershipUncached(Spawner->GetClass()).Ownership
+        == HostileScaling::ESpawnerOwnership::Foreign;
+    const int32* OrigCount = bHandsOff ? nullptr : OriginalSpawnCounts.Find(Key);
+    const int32* OrigDays = bHandsOff ? nullptr : OriginalRespawnDays.Find(Key);
+    const float* OrigRadius = bHandsOff ? nullptr : OriginalSpawnRadii.Find(Key);
+    const int32* Streak = bHandsOff ? nullptr : StarvationStreaks.Find(Key);
 
     FString Row = TEXT("{\"key\":") + JStr(Key);
     Row += TEXT(",\"creatureClass\":") + (Class == 2 ? FString(TEXT("null")) : JStr(GetNameSafe(Spawner->GetCreatureClass().Get())));
@@ -220,7 +230,8 @@ FString AHostileScalingSubsystem::McpSpawnerRow(const AFGCreatureSpawner* Spawne
         Streak ? *FString::FromInt(*Streak) : TEXT("null"));
     Row += TEXT(",\"spawnRadius\":") + JNum(Spawner->GetSpawnRadius());
     Row += TEXT(",\"originalSpawnRadius\":") + (OrigRadius ? JNum(*OrigRadius) : FString(TEXT("null")));
-    Row += FString::Printf(TEXT(",\"widenedThisSession\":%s"), JBool(WidenedSpawnerPaths.Contains(Key)));
+    Row += FString::Printf(TEXT(",\"widenedThisSession\":%s,\"handsOff\":%s"),
+        JBool(!bHandsOff && WidenedSpawnerPaths.Contains(Key)), JBool(bHandsOff));
     const FVector Loc = Spawner->GetActorLocation();
     Row += TEXT(",\"location\":{\"x\":") + JNum(Loc.X) + TEXT(",\"y\":") + JNum(Loc.Y) + TEXT(",\"z\":") + JNum(Loc.Z) + TEXT("}");
     if (DistanceCm >= 0.0)
@@ -338,11 +349,14 @@ FString AHostileScalingSubsystem::McpSnapshot(const FString& ArgsJson)
             bConfigManager ? JBool(C.Enabled && C.KeepCreaturesRespawning) : TEXT("null"), JBool(bRespawnKeeperWasActive));
 
         // noCdo is its own bucket; the mod's sweep would create the CDO and classify it
-        int32 Hostile = 0, Passive = 0, NullClass = 0, NoCdo = 0;
+        int32 Hostile = 0, Passive = 0, NullClass = 0, NoCdo = 0, HandsOff = 0;
         for (TActorIterator<AFGCreatureSpawner> It(World); It; ++It)
         {
             const AFGCreatureSpawner* Spawner = *It;
             if (!IsValid(Spawner)) { continue; }
+            // Additive (v1.2.0-dev3): hands-off count; the four buckets below are unchanged.
+            HandsOff += HostileScaling::ClassifySpawnerOwnershipUncached(Spawner->GetClass()).Ownership
+                == HostileScaling::ESpawnerOwnership::Foreign ? 1 : 0;
             const int32 Class = ClassifySpawner(Spawner);
             Hostile += Class == 0 ? 1 : 0;
             Passive += Class == 1 ? 1 : 0;
@@ -357,6 +371,7 @@ FString AHostileScalingSubsystem::McpSnapshot(const FString& ArgsJson)
         Out += FString::Printf(TEXT(",\"census\":{\"hostile\":%d,\"passive\":%d,\"nullClass\":%d,\"classWithoutCdo\":%d"), Hostile, Passive, NullClass, NoCdo);
         Out += FString::Printf(TEXT(",\"highWaterHostile\":%d,\"highWaterPassive\":%d,\"highWaterNullClass\":%d}"),
             CensusHighWaterHostile, CensusHighWaterPassive, CensusHighWaterNullClass);
+        Out += FString::Printf(TEXT(",\"handsOffLoaded\":%d"), HandsOff);
         Out += FString::Printf(TEXT(",\"sessionSets\":{\"widened\":%d,\"starvationEntries\":%d,\"starvationPositive\":%d,\"cappedStarved\":%d,\"passiveReverted\":%d}"),
             WidenedSpawnerPaths.Num(), StarvationStreaks.Num(), PositiveStreaks, CappedStarvedLoggedPaths.Num(), RevertedPassiveSpawnerPaths.Num());
         Out += FString::Printf(TEXT(",\"saveMaps\":{\"originalRespawnDays\":%d,\"originalSpawnCounts\":%d,\"originalSpawnRadii\":%d}"),

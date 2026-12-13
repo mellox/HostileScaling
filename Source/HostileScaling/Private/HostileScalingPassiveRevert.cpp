@@ -1,5 +1,6 @@
 #include "HostileScalingSubsystem.h"
 #include "HostileScaling.h"
+#include "HostileScalingForeignSpawner.h"
 
 #include "Creature/FGCreatureSpawner.h"
 
@@ -41,6 +42,14 @@ void AHostileScalingSubsystem::RevertPassiveSpawnerResidue(AFGCreatureSpawner* S
     // trims larger than a slot or two, re-derive the target from
     // mNumberOfCreatures.Max (design-time map data, not our bookkeeping)
     // instead of from OriginalSpawnCounts. See round-3 HIGH-1 alternative (c).
+    // Hands-off rule (v1.2.0-dev3): the sweep already skips foreign spawners
+    // before calling here; re-checked so no caller reaches the saved maps, the
+    // trim or the re-trace for one.
+    if (HostileScaling::IsForeignSpawner(Spawner))
+    {
+        return;
+    }
+
     const int32* VanillaCount = OriginalSpawnCounts.Find(Key);
     int32 SlotsTrimmed = 0;
     if (VanillaCount && *VanillaCount > 0)

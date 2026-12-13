@@ -100,6 +100,16 @@ private:
     // differs from the last printed one, bounded per session. Log only.
     void LogRespawnWaitCensus(const TMap<FIntPoint, int32>& Census);
 
+    // Hands-off spawner diagnostics (defined in HostileScalingForeignSpawner.cpp,
+    // v1.2.0-dev3): once-per-path line for a foreign spawner, and the census line
+    // printed when either loaded count changes. Log only; no spawner writes.
+    // Sweep helper: classifies ownership (cached), bumps the census counters, logs
+    // a foreign spawner once per path; returns true when the spawner is foreign.
+    bool NoteSpawnerOwnership(const AFGCreatureSpawner* Spawner, const FString& Key,
+        int32& InOutHandsOff, int32& InOutAllowanceKept);
+    void LogHandsOffSpawner(const AFGCreatureSpawner* Spawner, const FString& Key, const FString& ForeignNativeAncestor);
+    void LogHandsOffCensus(int32 HandsOffLoaded, int32 AllowanceKeptLoaded);
+
     FTimerHandle RefreshTimerHandle;
 
     // Vanilla values per spawner (keyed by actor path name), persisted in the
@@ -165,4 +175,11 @@ private:
     bool bRespawnCensusCapNoticeLogged = false;
     FVector LastLoggedRespawnInputs = FVector::ZeroVector;
     bool bLoggedRespawnInputs = false;
+
+    // v1.2.0-dev3 hands-off diagnostics state (transient, NOT UPROPERTY, reset in
+    // BeginPlay): paths already logged once, and the last printed census counts
+    // (-1 = nothing printed yet this world, so the first sweep always prints).
+    TSet<FString> HandsOffLoggedPaths;
+    int32 LastPrintedHandsOffCount = -1;
+    int32 LastPrintedAllowanceKeptCount = -1;
 };

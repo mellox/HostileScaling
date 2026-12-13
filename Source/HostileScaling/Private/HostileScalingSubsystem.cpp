@@ -2,6 +2,7 @@
 #include "HostileScaling.h"
 #include "HostileScalingGlobals.h"
 #include "HostileScalingConfig.h"
+#include "HostileScalingForeignSpawner.h"
 
 #include "EngineUtils.h"
 #include "TimerManager.h"
@@ -76,6 +77,9 @@ void AHostileScalingSubsystem::BeginPlay()
     bRespawnCensusCapNoticeLogged = false;
     LastLoggedRespawnInputs = FVector::ZeroVector;
     bLoggedRespawnInputs = false;
+    HandsOffLoggedPaths.Empty();
+    LastPrintedHandsOffCount = -1;
+    LastPrintedAllowanceKeptCount = -1;
 
     // All scaling is server-authoritative; clients receive results via replication.
     if (!HasAuthority())
@@ -100,6 +104,12 @@ bool AHostileScalingSubsystem::PinNearBaseFalse(AFGCreatureSpawner* Spawner)
     // Callers gate on config/globals; authority re-checked so no call path
     // (sweep or hook) can ever write on a client.
     if (!IsValid(Spawner) || !Spawner->HasAuthority())
+    {
+        return false;
+    }
+
+    // Hands-off rule (v1.2.0-dev3): never pin a foreign spawner (sweep AND hook).
+    if (HostileScaling::IsForeignSpawner(Spawner))
     {
         return false;
     }
@@ -262,6 +272,8 @@ void AHostileScalingSubsystem::RefreshScaling()
     // that toggle is off — that is the code path, not an absence of residue.
     int32 HostileSlotsTrimmed = 0, HostileSpawnersTrimmed = 0;
 
+    int32 HandsOffSpawners = 0, AllowanceKeptSpawners = 0;   // hands-off census (this sweep)
+
     // Respawn-wait census (this sweep): hostile spawners counted per
     // (recorded vanilla days, applied days) pair, as read back from the live field.
     TMap<FIntPoint, int32> SweepRespawnCensus;
@@ -293,6 +305,9 @@ void AHostileScalingSubsystem::RefreshScaling()
                 bHostile ? 1 : 0);
             SpawnScaleLoggedPaths.Add(Key);
         }
+        // Hands-off rule (v1.2.0-dev3): classification above is a READ feeding the buckets
+        // below; for a foreign spawner every later write and saved-map access is skipped.
+        const bool bForeign = NoteSpawnerOwnership(Spawner, Key, HandsOffSpawners, AllowanceKeptSpawners);
         if (!bHostile)
         {
             // Passive/neutral or null class: no scaling, no keeper. The near-base
@@ -308,10 +323,17 @@ void AHostileScalingSubsystem::RefreshScaling()
             {
                 ++PassiveSpawners;
             }
-            RevertPassiveSpawnerResidue(Spawner, Key, PassiveSlotsTrimmed, PassiveSpawnersTrimmed, PassiveReTraced);
+            if (!bForeign)
+            {
+                RevertPassiveSpawnerResidue(Spawner, Key, PassiveSlotsTrimmed, PassiveSpawnersTrimmed, PassiveReTraced);
+            }
             continue;
         }
         ++HostileSpawners;
+        if (bForeign)
+        {
+            continue;
+        }
 
         // Respawn frequency: divide the vanilla respawn time (in in-game
         // days, integer) by the RESPAWN multiplier. 2x multiplier = respawns roughly
@@ -429,6 +451,8 @@ void AHostileScalingSubsystem::RefreshScaling()
             HostileSpawners, PassiveSpawners, NullClassSpawners);
     }
 
+    LogHandsOffCensus(HandsOffSpawners, AllowanceKeptSpawners);
+
     // Migration revert: measured outcome only. Prints only on sweeps that
     // changed something, so a settled world stays silent.
     if (PassiveSlotsTrimmed > 0 || PassiveReTraced > 0)
@@ -457,7 +481,7 @@ void AHostileScalingSubsystem::RefreshScaling()
         if (!bLoggedNeverRespawnCount && SpawnersSeen > 0)
         {
             UE_LOG(LogHostileScaling, Display,
-                TEXT("[Respawn] Spawner census: %d of %d loaded HOSTILE spawners are vanilla never-respawn (-1); the keeper leaves those untouched"), NeverRespawnSeen, SpawnersSeen);
+                TEXT("[Respawn] Spawner census: %d of %d loaded HOSTILE spawners are vanilla never-respawn (-1); the keeper leaves those untouched; hands-off spawners are not counted"), NeverRespawnSeen, SpawnersSeen);
             bLoggedNeverRespawnCount = true;
         }
 
@@ -465,7 +489,7 @@ void AHostileScalingSubsystem::RefreshScaling()
         if (HostileScaling::GVerboseRespawnLogging && SlotsReArmed + SpawnersPinned + RadiiWidened > 0)
         {
             UE_LOG(LogHostileScaling, Display,
-                TEXT("[Respawn] Sweep totals: %d slot(s) re-armed, %d spawner(s) near-base-pinned, %d spawn radius(es) widened (day %d, %d hostile spawners)"), SlotsReArmed, SpawnersPinned, RadiiWidened, PassedDays, SpawnersSeen);
+                TEXT("[Respawn] Sweep totals: %d slot(s) re-armed, %d spawner(s) near-base-pinned, %d spawn radius(es) widened (day %d, %d hostile spawners; hands-off spawners not counted)"), SlotsReArmed, SpawnersPinned, RadiiWidened, PassedDays, SpawnersSeen);
         }
     }
 }

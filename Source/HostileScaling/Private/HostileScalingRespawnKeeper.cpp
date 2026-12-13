@@ -1,6 +1,7 @@
 #include "HostileScalingSubsystem.h"
 #include "HostileScaling.h"
 #include "HostileScalingGlobals.h"
+#include "HostileScalingForeignSpawner.h"
 
 #include "EngineUtils.h"
 #include "Creature/FGCreatureSpawner.h"
@@ -24,6 +25,14 @@ void AHostileScalingSubsystem::ApplyRespawnKeeperToSpawner(AFGCreatureSpawner* S
     int32 PassedDays, int32& OutSlotsReArmed, int32& OutSpawnersPinned, int32& OutRadiiWidened)
 {
     const bool bVerbose = HostileScaling::GVerboseRespawnLogging;
+
+    // Hands-off rule (v1.2.0-dev3): the sweep already skips foreign spawners
+    // before calling here; re-checked so no future caller can reach the
+    // re-arm, starvation maps or radius map for one.
+    if (HostileScaling::IsForeignSpawner(Spawner))
+    {
+        return;
+    }
 
     // (1) Near-base bypass: pin the cached flag false. The engine's own
     // periodic TraceForNearbyBase would flip it back — the post-hook in
@@ -129,12 +138,21 @@ void AHostileScalingSubsystem::RestoreVanillaRespawnBehavior()
     const bool bVerbose = HostileScaling::GVerboseRespawnLogging;
     int32 RadiiRestored = 0;
     int32 SpawnersReTraced = 0;
+    int32 HandsOffSkipped = 0;
 
     for (TActorIterator<AFGCreatureSpawner> It(GetWorld()); It; ++It)
     {
         AFGCreatureSpawner* Spawner = *It;
         if (!IsValid(Spawner))
         {
+            continue;
+        }
+
+        // Hands-off rule (v1.2.0-dev3): no radius-map read, no radius write and
+        // no explicit TraceForNearbyBase() on a foreign spawner.
+        if (HostileScaling::IsForeignSpawner(Spawner))
+        {
+            ++HandsOffSkipped;
             continue;
         }
 
@@ -169,4 +187,10 @@ void AHostileScalingSubsystem::RestoreVanillaRespawnBehavior()
 
     UE_LOG(LogHostileScaling, Display,
         TEXT("[Respawn] Keeper OFF: restored %d widened spawn radius(es), re-traced near-base on %d loaded spawner(s)"), RadiiRestored, SpawnersReTraced);
+    if (HandsOffSkipped > 0)
+    {
+        UE_LOG(LogHostileScaling, Display,
+            TEXT("[Respawn] Keeper OFF: skipped %d loaded hands-off spawner(s); no radius restore and no near-base re-trace made on them"),
+            HandsOffSkipped);
+    }
 }
