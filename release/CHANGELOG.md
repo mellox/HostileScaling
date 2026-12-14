@@ -4,6 +4,65 @@ All notable changes to this mod. Follows semantic versioning; the `.uplugin`
 integer `Version` stays `1` (SemVer major) across all 1.x releases — only
 `VersionName`/`SemVersion` change.
 
+## v1.2.0
+
+**Changed — pack size and respawn speed are now separate settings.** Through v1.1.2 the three **Respawn + Packs** rows set one
+multiplier that drove a hostile spawner's respawn wait and, while the pack-size option was on, its pack size too.
+
+- Those three rows are now the **Pack Size** rows. They set pack size only, apply only while **Scale Hostile Pack Size** is on
+  (the default), and keep the values saved in your settings file.
+- Three new **Respawn** rows set the respawn wait only, whether that option is on or off: a hostile spawner's vanilla wait is
+  divided by the Respawn multiplier and rounded to whole in-game days.
+- Both groups have the old rows' defaults: 1.0 at tier 0, +0.10 per unlocked milestone tier, cap 4.0.
+
+**Upgrading.** The first time the game starts with v1.2.0, if your settings file has no Respawn values yet, the mod copies your
+three saved Respawn + Packs values into the Respawn rows and saves the file, so respawn speed starts where it was. It never
+overwrites a Respawn value already in the file. Check once: right after the upgrade the three **Respawn** rows should show the
+same numbers as the three **Pack Size** rows; if they do not, set them by hand. If you go back to v1.1.2 and then return to
+v1.2.0, the copy can run again and replace Respawn values you had set separately.
+
+**Changed — every row in the config panel has a new label.** No settings-file key was renamed or removed and no default changed;
+the file gains `RespawnBase`, `RespawnPerTier` and `RespawnMax`. **Enabled** is now **Enable Hostile Scaling**. After the Health:
+and Damage: prefixes, **Base Multiplier**, **Added Per Tier** and **Maximum Multiplier** are now **Multiplier at Tier 0**,
+**Multiplier + Per Tier** and **Multiplier Cap**; the **Respawn + Packs** rows are now **Pack Size:** with those three names.
+**Damage Also Applies To Buildings** is now **Scaled Damage Also Hits Buildings**, **Also Apply Spawn Scaling to Pack Size** is
+now **Scale Hostile Pack Size**, **Respawn Near Factories** is now **Keep Hostiles Respawning Near Factories**, and
+**Diagnostics - Verbose Respawn Logging** is now **Troubleshooting: Detailed Spawner Log**.
+
+**Fix — spawners made from another mod's own C++ spawner class are left alone** (GitHub issue #1, reported with the Combat
+Encounters mod). Through v1.1.2 Hostile Scaling treated those like the game's spawners; in a v1.1.2 test session it removed
+entries from one Combat Encounters spawner's creature list, which is what the issue reported. From v1.2.0, on a spawner whose
+class is built on a C++ spawner class other than the game's own, Hostile Scaling does not grow or trim the creature list, does
+not change the respawn wait, and **Keep Hostiles Respawning Near Factories** does not clear its near-base flag, re-arm its killed
+creatures' slots or widen its search radius.
+
+- Its hostile creatures still get health and damage scaling, which look at the creature, not the spawner. Max health is set from
+  the creature type's default value times the health multiplier, so a health change another mod makes to an individual creature
+  can be replaced by Hostile Scaling's value. This is what the code does. One test session with Combat Encounters logged no such
+  replacement, but that log records only some of the session's health writes and does not rule one out.
+- Spawners another mod makes from the game's own spawner class are scaled as before. PrimalFauna nests, although built on
+  PrimalFauna's own C++ class, are the one built-in exception to the left-alone rule and stay scaled. There is no setting for this.
+- While **Enable Hostile Scaling** is on, the host's or server's log names each left-alone spawner once per world load, when it
+  first finds it loaded, in a line containing `[SpawnScale] Hands-off spawner`.
+
+**What this fix does not do.**
+
+- It does not undo what v1.1.2 or earlier already did to such a spawner. A creature list an earlier version changed is stored in
+  the save, and v1.2.0 does not change it back; whether an encounter that was already stuck recovers was not tested.
+- It is not a fix for every stalled or timed-out encounter. In one test session with a test build of this code and Combat
+  Encounters installed, the log showed no list trim and no near-base change by Hostile Scaling on that mod's spawners, the player
+  reported that waves completed and rewards could be collected, and Combat Encounters still logged one encounter-timeout warning
+  whose cause was not looked into.
+- Only Combat Encounters spawners (left alone), the game's own spawners and PrimalFauna nests (both still scaled) were checked in
+  game. For other mods' spawners this is the rule in the code, not a tested result.
+
+**Also changed.** The reporting functions for other mods now also return the three Respawn settings and separate pack-size and
+respawn multipliers (the existing `spawn` multiplier now equals the pack-size one), and mark each left-alone spawner, whose
+Hostile Scaling record fields are null. The log's tier line prints the two multipliers separately, and new lines record the
+settings copy (`[ConfigCarryOver]`), the respawn waits applied, and how many loaded spawners are left alone.
+
+Requirements are unchanged from v1.1.2: game build 520140 (Satisfactory 1.2.6) or later and SML 3.12.1 or a later 3.x version.
+
 ## v1.1.2
 
 **Changed — compatibility update for Satisfactory 1.2.6.** This version requires game build 520140
