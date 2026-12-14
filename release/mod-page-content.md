@@ -142,7 +142,7 @@ What this fix does not do.
   the save, and v1.2.0 does not change it back; whether an encounter that was already stuck recovers was not tested.
 - It is not a fix for every stalled or timed-out encounter. In one test session with a test build of this code and Combat
   Encounters installed, the log showed no list trim and no near-base change by Hostile Scaling on that mod's spawners, the player
-  reported that waves completed and rewards could be collected, and Combat Encounters still logged one encounter-timeout warning
+  reported that waves completed and rewards could be collected, and Combat Encounters still logged 25 encounter-timeout warnings
   whose cause was not looked into.
 - Only Combat Encounters spawners (left alone), the game's own spawners and PrimalFauna nests (both still scaled) were checked in
   game. For other mods' spawners this is the rule in the code, not a tested result.
